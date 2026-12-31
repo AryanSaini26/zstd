@@ -1,0 +1,73 @@
+name: Compare dictionary context reuse
+on:
+  push:
+    branches: [check/bulk-regressions]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.24', '1.25', '1.26']
+        lib: [vendored, external]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: a266c2f6721af64852eedae51314194d9811ae9a
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+      - name: Test with the upstream payload
+        run: |
+          wget -q https://github.com/DataDog/zstd/files/2246767/mr.zip
+          unzip -q mr.zip
+          export PAYLOAD="$PWD/mr"
+          if [ "${{ matrix.lib }}" = "external" ]; then export GOFLAGS="-tags=external_libzstd"; fi
+          gofmt -d zstd_bulk.go zstd_bullk_test.go
+          git worktree add --detach "$RUNNER_TEMP/before" HEAD^
+          (cd "$RUNNER_TEMP/before" && go vet ./...) > "$RUNNER_TEMP/base-vet" 2>&1 || true
+          go vet ./... > "$RUNNER_TEMP/change-vet" 2>&1 || true
+          cat "$RUNNER_TEMP/change-vet"
+          diff -u "$RUNNER_TEMP/base-vet" "$RUNNER_TEMP/change-vet"
+          go vet -unsafeptr=false ./...
+          go test -count=1 ./...
+          go test -race -count=2 -run Bulk ./...
+          go test -run '^$' -bench . -benchtime=1x ./...
+      - name: Compare small messages with the parent
+        if: matrix.go == '1.26'
+        run: |
+          export PAYLOAD="$PWD/mr"
+          if [ "${{ matrix.lib }}" = "external" ]; then export GOFLAGS="-tags=external_libzstd"; fi
+          GODEBUG=efence=1 go test -count=1 ./...
+          cp zstd_bullk_test.go "$RUNNER_TEMP/before/"
+          for i in 1 2 3; do
+            echo Before
+            (cd "$RUNNER_TEMP/before" && go test -run '^$' -bench '^BenchmarkBulk' -benchmem -cpu 1 .)
+            echo After
+            go test -run '^$' -bench '^BenchmarkBulk' -benchmem -cpu 1 .
+          done
+
+  i386:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: a266c2f6721af64852eedae51314194d9811ae9a
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-version: '1.26'
+          cache: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-multilib libc6-dev-i386
+          wget -q https://github.com/DataDog/zstd/files/2246767/mr.zip
+          unzip -q mr.zip
+          GOARCH=386 CGO_ENABLED=1 CC="gcc -m32" DISABLE_BIG_TESTS=1 PAYLOAD="$PWD/mr" go test -count=1 ./...
