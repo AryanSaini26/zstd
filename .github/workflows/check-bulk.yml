@@ -1,0 +1,49 @@
+name: Compare dictionary context reuse
+on:
+  push:
+    branches: [check/bulk-contexts]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.24', '1.25', '1.26']
+        lib: [vendored, external]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: a266c2f6721af64852eedae51314194d9811ae9a
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+      - name: Test with the upstream payload
+        run: |
+          wget -q https://github.com/DataDog/zstd/files/2246767/mr.zip
+          unzip -q mr.zip
+          export PAYLOAD="$PWD/mr"
+          if [ "${{ matrix.lib }}" = "external" ]; then export GOFLAGS="-tags=external_libzstd"; fi
+          gofmt -d zstd_bulk.go zstd_bullk_test.go
+          go vet ./...
+          go test -count=1 ./...
+          go test -race -count=2 -run Bulk ./...
+          go test -run '^$' -bench . -benchtime=1x ./...
+      - name: Compare small messages with the parent
+        if: matrix.go == '1.26'
+        run: |
+          export PAYLOAD="$PWD/mr"
+          if [ "${{ matrix.lib }}" = "external" ]; then export GOFLAGS="-tags=external_libzstd"; fi
+          git worktree add --detach "$RUNNER_TEMP/before" HEAD^
+          cp zstd_bullk_test.go "$RUNNER_TEMP/before/"
+          for i in 1 2 3; do
+            echo Before
+            (cd "$RUNNER_TEMP/before" && go test -run '^$' -bench '^BenchmarkBulk' -benchmem -cpu 1 .)
+            echo After
+            go test -run '^$' -bench '^BenchmarkBulk' -benchmem -cpu 1 .
+          done
